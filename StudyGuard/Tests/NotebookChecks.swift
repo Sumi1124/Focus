@@ -129,7 +129,9 @@ struct NotebookChecks {
         let streaks = FocusModel(defaults: streakDefaults)
         expect(streaks.currentStreak == 3 && streaks.bestStreak == 4, "Streaks were counted wrong: \(streaks.currentStreak) and \(streaks.bestStreak)")
         let weeks = streaks.calendarWeeks(20)
-        expect(weeks.count == 20 && weeks.allSatisfy { $0.count == 7 } && weeks.last?.contains { $0.map { Calendar.current.isDateInToday($0.date) } ?? false } == true, "The focus calendar does not end with this week")
+        let lastWeek: [StudyDay] = (weeks.last ?? []).compactMap { $0 }
+        let endsThisWeek = lastWeek.contains { Calendar.current.isDateInToday($0.date) }
+        expect(weeks.count == 20 && weeks.allSatisfy { $0.count == 7 } && endsThisWeek, "The focus calendar does not end with this week")
         print("PASS: streaks and focus calendar")
 
         // Notebook storage retains sources, notes, and selection across app launches.

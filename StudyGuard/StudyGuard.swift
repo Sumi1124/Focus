@@ -298,8 +298,11 @@ final class FocusModel: ObservableObject {
         for session in history where session.startedAt >= cutoff {
             totals[session.subject, default: 0] += session.seconds
         }
-        let sorted = totals.map { TopicTotal(name: $0.key, seconds: $0.value) }
-            .sorted { $0.seconds == $1.seconds ? $0.name < $1.name : $0.seconds > $1.seconds }
+        let rows: [TopicTotal] = totals.map { TopicTotal(name: $0.key, seconds: $0.value) }
+        let sorted = rows.sorted { (first: TopicTotal, second: TopicTotal) -> Bool in
+            if first.seconds != second.seconds { return first.seconds > second.seconds }
+            return first.name < second.name
+        }
         return Array(sorted.prefix(limit))
     }
 
