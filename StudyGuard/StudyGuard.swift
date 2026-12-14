@@ -23,6 +23,39 @@ struct StudyDay: Identifiable {
     var id: Date { date }
 }
 
+struct FocusTask: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var title: String
+    var estimatedRounds: Int
+    var completedRounds = 0
+    var isDone = false
+}
+
+struct TopicTotal: Identifiable {
+    var name: String
+    var seconds: Int
+    var id: String { name }
+}
+
+enum TimerPhase: String, CaseIterable, Identifiable {
+    case focus, shortBreak, longBreak
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .focus: return "Focus"
+        case .shortBreak: return "Short break"
+        case .longBreak: return "Long break"
+        }
+    }
+    var presets: [Int] {
+        switch self {
+        case .focus: return [25, 50, 90]
+        case .shortBreak: return [5, 10, 15]
+        case .longBreak: return [15, 20, 30]
+        }
+    }
+}
+
 private struct SavedTimerState: Codable {
     var duration: Int
     var secondsLeft: Int
@@ -34,15 +67,43 @@ private struct SavedTimerState: Codable {
     var accountedThrough: Date?
     var sessionSeconds: Int
     var recordedDays: [String: Int]?
+    // Added in 1.7.0. Optional so timers saved by earlier versions still restore.
+    var isPaused: Bool?
+    var isLongBreak: Bool?
+    var longBreakDuration: Int?
+    var plannedSeconds: Int?
+    var completedRounds: Int?
 }
 
 @MainActor
 final class FocusModel: ObservableObject {
+    /// A day counts toward a streak once it has this much focus time.
+    static let streakThreshold = 25 * 60
+
     @Published var duration = 25
     @Published var secondsLeft = 25 * 60
     @Published var isRunning = false
+    @Published private(set) var isPaused = false
     @Published var isBreak = false
+    @Published private(set) var isLongBreak = false
     @Published var breakDuration = 5
+    @Published var longBreakDuration = 15
+    @Published private(set) var plannedSeconds = 25 * 60
+    @Published private(set) var completedRounds = 0
+    @Published var roundsBeforeLongBreak = 4 {
+        didSet { defaults.set(roundsBeforeLongBreak, forKey: "roundsBeforeLongBreak") }
+    }
+    @Published var autoStartBreaks = false {
+        didSet { defaults.set(autoStartBreaks, forKey: "autoStartBreaks") }
+    }
+    @Published var autoStartFocus = false {
+        didSet { defaults.set(autoStartFocus, forKey: "autoStartFocus") }
+    }
+    @Published var chimeEnabled = true {
+        didSet { defaults.set(chimeEnabled, forKey: "chimeEnabled") }
+    }
+    @Published private(set) var tasks: [FocusTask] = []
+    @Published private(set) var activeTaskID: UUID?
     @Published var subject = "" {
         didSet { defaults.set(subject, forKey: "studySubject") }
     }
@@ -81,6 +142,11 @@ final class FocusModel: ObservableObject {
         subject = defaults.string(forKey: "studySubject") ?? ""
         let savedGoal = defaults.integer(forKey: "dailyGoalMinutes")
         dailyGoalMinutes = savedGoal == 0 ? 60 : min(360, max(15, savedGoal))
+        let savedRounds = defaults.integer(forKey: "roundsBeforeLongBreak")
+        roundsBeforeLongBreak = savedRounds == 0 ? 4 : min(8, max(2, savedRounds))
+        autoStartBreaks = defaults.bool(forKey: "autoStartBreaks")
+        autoStartFocus = defaults.bool(forKey: "autoStartFocus")
+        chimeEnabled = defaults.object(forKey: "chimeEnabled") as? Bool ?? true
         if let data = defaults.data(forKey: "studySessionHistory"),
            let saved = try? JSONDecoder().decode([StudySession].self, from: data) {
             history = saved
@@ -91,6 +157,21 @@ final class FocusModel: ObservableObject {
         }
         let savedDomains = defaults.stringArray(forKey: "blockedDomains")
         if let savedDomains { blockedDomains = savedDomains }
+        if let data = defaults.data(forKey: "focusTasks"),
+           let saved = try? JSONDecoder().decode([FocusTask].self, from: data) {
+            tasks = saved
+            activeTaskID = defaults.string(forKey: "activeTaskID").flatMap(UUID.init(uuidString:))
+            if let id = activeTaskID, !tasks.contains(where: { $0.id == id }) { activeTaskID = nil }
+        } else {
+            // First launch of 1.7: carry the topic typed in earlier versions into the plan.
+            let topic = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !topic.isEmpty {
+                let task = FocusTask(title: String(topic.prefix(100)), estimatedRounds: 2)
+                tasks = [task]
+                activeTaskID = task.id
+            }
+            saveTasks()
+        }
         restoreTimerState()
         refreshTicker()
         lifecycleObservers.append(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification).sink { [weak self] _ in
@@ -117,15 +198,209 @@ final class FocusModel: ObservableObject {
         min(1, Double(todayFocusSeconds) / Double(dailyGoalMinutes * 60))
     }
 
+    // MARK: Phases and rounds
+
+    var phase: TimerPhase { !isBreak ? .focus : (isLongBreak ? .longBreak : .shortBreak) }
+
+    var phaseMinutes: Int { minutes(for: phase) }
+
+    func minutes(for phase: TimerPhase) -> Int {
+        switch phase {
+        case .focus: return duration
+        case .shortBreak: return breakDuration
+        case .longBreak: return longBreakDuration
+        }
+    }
+
+    /// Share of the current run that has elapsed, from 0 to 1.
+    var progress: Double {
+        guard isRunning, plannedSeconds > 0 else { return 0 }
+        return min(1, max(0, 1 - Double(secondsLeft) / Double(plannedSeconds)))
+    }
+
+    /// Focus rounds finished in the current cycle, capped at the cycle length.
+    var roundsInCycle: Int { min(completedRounds, roundsBeforeLongBreak) }
+
+    var currentRound: Int {
+        isBreak ? max(1, roundsInCycle) : min(completedRounds + 1, roundsBeforeLongBreak)
+    }
+
+    var plannedMinutes: Int { isRunning ? max(1, plannedSeconds / 60) : phaseMinutes }
+
+    // MARK: Statistics
+
+    func focusSeconds(on date: Date) -> Int { recordedToday[Self.dayKey(for: date)] ?? 0 }
+
+    var weekFocusSeconds: Int { weeklyDays.reduce(0) { $0 + $1.seconds } }
+
+    var roundsToday: Int {
+        history.filter { $0.completed && Calendar.current.isDateInToday($0.startedAt) }.count
+    }
+
+    var roundsThisWeek: Int {
+        let calendar = Calendar.current
+        guard let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: Date())) else { return 0 }
+        return history.filter { $0.completed && $0.startedAt >= start }.count
+    }
+
+    /// Consecutive days, ending today or yesterday, that reached the streak threshold.
+    var currentStreak: Int {
+        let calendar = Calendar.current
+        var day = calendar.startOfDay(for: Date())
+        if focusSeconds(on: day) < Self.streakThreshold, let yesterday = calendar.date(byAdding: .day, value: -1, to: day) {
+            day = yesterday
+        }
+        var count = 0
+        while focusSeconds(on: day) >= Self.streakThreshold {
+            count += 1
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: day) else { break }
+            day = previous
+        }
+        return count
+    }
+
+    var bestStreak: Int {
+        let calendar = Calendar.current
+        let days = recordedToday.filter { $0.value >= Self.streakThreshold }.keys.compactMap(Self.date(forKey:)).sorted()
+        var best = 0
+        var run = 0
+        var previous: Date?
+        for day in days {
+            if let previous, calendar.dateComponents([.day], from: previous, to: day).day == 1 {
+                run += 1
+            } else {
+                run = 1
+            }
+            best = max(best, run)
+            previous = day
+        }
+        return max(best, currentStreak)
+    }
+
+    /// Columns of seven days for the focus calendar, oldest week first. Future days are nil.
+    func calendarWeeks(_ count: Int = 20) -> [[StudyDay?]] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        guard let thisWeek = calendar.dateInterval(of: .weekOfYear, for: today)?.start,
+              let first = calendar.date(byAdding: .weekOfYear, value: -(count - 1), to: thisWeek) else { return [] }
+        return (0..<count).map { week in
+            (0..<7).map { offset -> StudyDay? in
+                guard let date = calendar.date(byAdding: .day, value: week * 7 + offset, to: first), date <= today else { return nil }
+                return StudyDay(date: date, seconds: focusSeconds(on: date))
+            }
+        }
+    }
+
+    /// Focus time per session title over recent days, largest first.
+    func topicTotals(days: Int = 30, limit: Int = 5) -> [TopicTotal] {
+        let cutoff = Date().addingTimeInterval(-Double(days) * 86_400)
+        var totals: [String: Int] = [:]
+        for session in history where session.startedAt >= cutoff {
+            totals[session.subject, default: 0] += session.seconds
+        }
+        let sorted = totals.map { TopicTotal(name: $0.key, seconds: $0.value) }
+            .sorted { $0.seconds == $1.seconds ? $0.name < $1.name : $0.seconds > $1.seconds }
+        return Array(sorted.prefix(limit))
+    }
+
+    // MARK: Plan
+
+    var activeTask: FocusTask? { tasks.first { $0.id == activeTaskID } }
+
+    var upNextTasks: [FocusTask] { tasks.filter { !$0.isDone && $0.id != activeTaskID } }
+
+    /// The task can change except while a focus round is running.
+    var canChangeTask: Bool { !(isRunning && !isBreak) }
+
+    func addTask(_ title: String, estimate: Int) {
+        let clean = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
+        guard !clean.isEmpty else { return }
+        let task = FocusTask(title: clean, estimatedRounds: min(12, max(1, estimate)))
+        tasks.append(task)
+        if activeTaskID == nil && canChangeTask {
+            activeTaskID = task.id
+            subject = task.title
+        }
+        saveTasks()
+    }
+
+    /// Selecting the active task again clears the selection.
+    func selectTask(_ task: FocusTask?) {
+        guard canChangeTask else { return }
+        if let task, task.id != activeTaskID, !task.isDone {
+            activeTaskID = task.id
+            subject = task.title
+        } else {
+            activeTaskID = nil
+            subject = ""
+        }
+        saveTasks()
+    }
+
+    func toggleDone(_ task: FocusTask) {
+        guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
+        tasks[index].isDone.toggle()
+        if tasks[index].isDone, activeTaskID == task.id, canChangeTask {
+            if let next = upNextTasks.first {
+                activeTaskID = next.id
+                subject = next.title
+            } else {
+                activeTaskID = nil
+                subject = ""
+            }
+        }
+        saveTasks()
+    }
+
+    func removeTask(_ task: FocusTask) {
+        guard task.id != activeTaskID || canChangeTask else { return }
+        tasks.removeAll { $0.id == task.id }
+        if activeTaskID == task.id {
+            activeTaskID = nil
+            subject = ""
+        }
+        saveTasks()
+    }
+
+    func clearFinishedTasks() {
+        tasks.removeAll { $0.isDone && !($0.id == activeTaskID && !canChangeTask) }
+        if let id = activeTaskID, !tasks.contains(where: { $0.id == id }) {
+            activeTaskID = nil
+            subject = ""
+        }
+        saveTasks()
+    }
+
+    private func saveTasks() {
+        if let data = try? JSONEncoder().encode(tasks) { defaults.set(data, forKey: "focusTasks") }
+        defaults.set(activeTaskID?.uuidString, forKey: "activeTaskID")
+    }
+
     private func refreshCalendarDay() {
         todayFocusSeconds = recordedToday[Self.dayKey(for: Date())] ?? 0
     }
 
     func selectMode(isBreak: Bool) {
+        selectPhase(isBreak ? .shortBreak : .focus)
+    }
+
+    func selectPhase(_ phase: TimerPhase) {
         guard !isRunning else { return }
-        self.isBreak = isBreak
-        secondsLeft = (isBreak ? breakDuration : duration) * 60
+        isBreak = phase != .focus
+        isLongBreak = phase == .longBreak
+        resetClock()
         saveTimerState()
+    }
+
+    func resetCycle() {
+        guard !isRunning else { return }
+        completedRounds = 0
+        if isLongBreak { selectPhase(.focus) } else { saveTimerState() }
+    }
+
+    private func resetClock() {
+        secondsLeft = phaseMinutes * 60
+        plannedSeconds = secondsLeft
     }
 
     var timeString: String {
@@ -134,8 +409,17 @@ final class FocusModel: ObservableObject {
 
     func setDuration(_ minutes: Int) {
         guard !isRunning else { return }
-        if isBreak { breakDuration = minutes } else { duration = minutes }
-        secondsLeft = minutes * 60
+        setLength(minutes, for: phase)
+    }
+
+    /// Changes a phase's length. A running timer keeps its current end time.
+    func setLength(_ minutes: Int, for phase: TimerPhase) {
+        switch phase {
+        case .focus: duration = min(180, max(1, minutes))
+        case .shortBreak: breakDuration = min(60, max(1, minutes))
+        case .longBreak: longBreakDuration = min(60, max(1, minutes))
+        }
+        if !isRunning && phase == self.phase { resetClock() }
         saveTimerState()
     }
 
@@ -143,22 +427,64 @@ final class FocusModel: ObservableObject {
         if isRunning {
             endSession(message: isBreak ? "Break ended." : "Session ended.")
         } else {
-            refreshCalendarDay()
-            secondsLeft = (isBreak ? breakDuration : duration) * 60
-            sessionStartedAt = Date()
-            accountedThrough = sessionStartedAt
-            sessionSeconds = 0
+            startSession()
+        }
+    }
+
+    func togglePause() {
+        guard isRunning else { return }
+        if isPaused {
             endDate = Date().addingTimeInterval(TimeInterval(secondsLeft))
-            isRunning = true
-            if !isBreak {
-                sessionsStarted += 1
-                defaults.set(sessionsStarted, forKey: "completedFocusSessions")
-            }
-            notice = isBreak ? "Break active. App and tab controls are paused." : "Focus session active. Selected app and tab controls are enabled."
+            accountedThrough = Date()
+            isPaused = false
+            notice = isBreak ? "Break resumed." : "Focus resumed. Selected app and tab controls are enabled."
             saveTimerState()
             refreshTicker()
             closeSelectedApps()
+        } else {
+            recordFocusTime()
+            if let endDate { secondsLeft = max(0, Int(ceil(endDate.timeIntervalSinceNow))) }
+            endDate = nil
+            isPaused = true
+            ticker?.cancel()
+            ticker = nil
+            notice = isBreak ? "Break paused." : "Paused. App and tab controls are off until you resume."
+            saveTimerState()
         }
+    }
+
+    func extend(minutes: Int = 5) {
+        guard isRunning, minutes > 0 else { return }
+        let seconds = minutes * 60
+        if !isPaused, let current = endDate {
+            let extended = current.addingTimeInterval(TimeInterval(seconds))
+            endDate = extended
+            secondsLeft = max(0, Int(ceil(extended.timeIntervalSinceNow)))
+        } else {
+            secondsLeft += seconds
+        }
+        plannedSeconds += seconds
+        notice = "Added \(minutes) minutes."
+        saveTimerState()
+    }
+
+    private func startSession() {
+        refreshCalendarDay()
+        resetClock()
+        sessionStartedAt = Date()
+        accountedThrough = sessionStartedAt
+        sessionSeconds = 0
+        endDate = Date().addingTimeInterval(TimeInterval(secondsLeft))
+        isPaused = false
+        isRunning = true
+        if !isBreak {
+            sessionsStarted += 1
+            defaults.set(sessionsStarted, forKey: "completedFocusSessions")
+        }
+        notice = isBreak ? "\(phase.title) active. App and tab controls are paused." : "Focus session active. Selected app and tab controls are enabled."
+        saveTimerState()
+        refreshTicker()
+        closeSelectedApps()
     }
 
     func addApplication() {
@@ -214,7 +540,8 @@ final class FocusModel: ObservableObject {
 
     private func refreshTicker() {
         ticker?.cancel()
-        guard isRunning else { return }
+        ticker = nil
+        guard isRunning, !isPaused else { return }
         ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { [weak self] _ in
             guard let self, let endDate = self.endDate else { return }
             self.recordFocusTime()
@@ -223,8 +550,9 @@ final class FocusModel: ObservableObject {
             self.saveTimerState()
             self.closeSelectedApps()
             if remaining == 0 {
+                let chime = self.chimeEnabled
                 self.endSession(message: self.isBreak ? "Break complete." : "Session complete.", completed: true)
-                NSSound(named: "Glass")?.play()
+                if chime { NSSound(named: "Glass")?.play() }
             }
         }
     }
@@ -270,7 +598,12 @@ final class FocusModel: ObservableObject {
             sessionStartedAt: sessionStartedAt,
             accountedThrough: accountedThrough,
             sessionSeconds: sessionSeconds,
-            recordedDays: recordedToday
+            recordedDays: recordedToday,
+            isPaused: isPaused,
+            isLongBreak: isLongBreak,
+            longBreakDuration: longBreakDuration,
+            plannedSeconds: plannedSeconds,
+            completedRounds: completedRounds
         )
         if let data = try? JSONEncoder().encode(state) {
             defaults.set(data, forKey: timerStateKey)
@@ -282,9 +615,14 @@ final class FocusModel: ObservableObject {
               let state = try? JSONDecoder().decode(SavedTimerState.self, from: data) else { return }
         duration = min(180, max(1, state.duration))
         breakDuration = min(60, max(1, state.breakDuration))
+        longBreakDuration = min(60, max(1, state.longBreakDuration ?? 15))
         isBreak = state.isBreak
+        isLongBreak = state.isBreak && (state.isLongBreak ?? false)
         isRunning = state.isRunning
+        isPaused = state.isRunning && (state.isPaused ?? false)
+        completedRounds = max(0, state.completedRounds ?? 0)
         secondsLeft = max(0, state.secondsLeft)
+        plannedSeconds = max(1, state.plannedSeconds ?? max(secondsLeft, phaseMinutes * 60))
         endDate = state.endDate
         sessionStartedAt = state.sessionStartedAt
         accountedThrough = state.accountedThrough
@@ -296,35 +634,50 @@ final class FocusModel: ObservableObject {
         }
 
         // Ignore incomplete active-session snapshots instead of leaving the timer stuck.
-        if isRunning && (endDate == nil || sessionStartedAt == nil || accountedThrough == nil) {
+        if isRunning && (sessionStartedAt == nil || accountedThrough == nil || (!isPaused && endDate == nil)) {
             isRunning = false
+            isPaused = false
             endDate = nil
             sessionStartedAt = nil
             accountedThrough = nil
             sessionSeconds = 0
+            resetClock()
+        } else if isRunning && isPaused {
+            endDate = nil
+            notice = isBreak ? "Break paused." : "Paused. Resume when you are ready."
+            saveTimerState()
         } else if isRunning, let endDate {
             secondsLeft = max(0, Int(ceil(endDate.timeIntervalSinceNow)))
             recordFocusTime()
             notice = isBreak ? "Break resumed." : "Focus session resumed."
             if secondsLeft == 0 {
-                endSession(message: isBreak ? "Break completed while StudyGuard was closed." : "Focus session completed while StudyGuard was closed.", completed: true)
+                endSession(message: isBreak ? "Break completed while StudyGuard was closed." : "Focus session completed while StudyGuard was closed.", completed: true, autoAdvance: false)
             } else {
                 saveTimerState()
             }
         }
     }
 
-    private static func dayKey(for date: Date) -> String {
+    private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static func dayKey(for date: Date) -> String {
+        dayFormatter.timeZone = .current
+        return dayFormatter.string(from: date)
+    }
+
+    private static func date(forKey key: String) -> Date? {
+        dayFormatter.timeZone = .current
+        return dayFormatter.date(from: key)
     }
 
     private func closeSelectedApps() {
-        guard isRunning, !isBreak else { return }
+        guard isRunning, !isBreak, !isPaused else { return }
         let browserNames = [
             "com.apple.Safari": "Safari",
             "com.google.Chrome": "Google Chrome",
@@ -395,8 +748,12 @@ final class FocusModel: ObservableObject {
         }
     }
 
-    private func endSession(message: String, completed: Bool = false) {
+    /// Ends the current run. A completed run advances the cycle: focus → break → focus.
+    /// `autoAdvance` is false when a run finished while the app was closed, so nothing starts late.
+    private func endSession(message: String, completed: Bool = false, autoAdvance: Bool = true) {
         recordFocusTime()
+        let finishedBreak = isBreak
+        let finishedLongBreak = isBreak && isLongBreak
         if !isBreak, sessionSeconds > 0, let startedAt = sessionStartedAt {
             let title = subject.trimmingCharacters(in: .whitespacesAndNewlines)
             history.insert(StudySession(startedAt: startedAt, subject: title.isEmpty ? "Focus session" : title, seconds: sessionSeconds, completed: completed), at: 0)
@@ -404,14 +761,41 @@ final class FocusModel: ObservableObject {
             if let data = try? JSONEncoder().encode(history) { defaults.set(data, forKey: "studySessionHistory") }
         }
         isRunning = false
+        isPaused = false
         endDate = nil
         sessionStartedAt = nil
         accountedThrough = nil
         sessionSeconds = 0
         ticker?.cancel()
         ticker = nil
-        secondsLeft = (isBreak ? breakDuration : duration) * 60
-        notice = message
+        var text = message
+        var startNext = false
+        if completed && !finishedBreak {
+            completedRounds += 1
+            if let id = activeTaskID, let index = tasks.firstIndex(where: { $0.id == id }) {
+                tasks[index].completedRounds += 1
+                saveTasks()
+            }
+            isBreak = true
+            isLongBreak = completedRounds >= roundsBeforeLongBreak
+            text = isLongBreak ? "Round \(roundsInCycle) of \(roundsBeforeLongBreak) complete. Time for a long break." : "Round complete. Take a short break."
+            startNext = autoAdvance && autoStartBreaks
+        } else if finishedBreak {
+            // Breaks, finished or ended early, return to focus. A long break starts a new cycle.
+            if finishedLongBreak { completedRounds = 0 }
+            isBreak = false
+            isLongBreak = false
+            if completed {
+                text = "Break complete. Ready for the next round."
+                startNext = autoAdvance && autoStartFocus
+            }
+        }
+        resetClock()
+        notice = text
         saveTimerState()
+        if startNext {
+            startSession()
+            notice = text + (isBreak ? " The break started automatically." : " The next round started automatically.")
+        }
     }
 }

@@ -8,6 +8,18 @@ struct NotebookChecks {
         precondition(condition(), message)
     }
 
+    /// Rewrites the saved run so it ended two seconds ago after a minute, then launches a fresh model.
+    static func finishRun(_ defaults: UserDefaults) throws -> FocusModel {
+        var state = try JSONSerialization.jsonObject(with: defaults.data(forKey: "savedTimerState")!) as! [String: Any]
+        let now = Date()
+        state["sessionStartedAt"] = now.addingTimeInterval(-62).timeIntervalSinceReferenceDate
+        state["accountedThrough"] = now.addingTimeInterval(-62).timeIntervalSinceReferenceDate
+        state["endDate"] = now.addingTimeInterval(-2).timeIntervalSinceReferenceDate
+        state["isPaused"] = false
+        defaults.set(try JSONSerialization.data(withJSONObject: state), forKey: "savedTimerState")
+        return FocusModel(defaults: defaults)
+    }
+
     static func main() async throws {
         _ = NSApplication.shared
         let suite = "StudyGuard.Checks.\(UUID().uuidString)"
@@ -59,9 +71,66 @@ struct NotebookChecks {
         snapshot["recordedDays"] = ["2000-01-01": 60]
         defaults.set(try JSONSerialization.data(withJSONObject: snapshot), forKey: "savedTimerState")
         let breakFinished = FocusModel(defaults: defaults)
-        expect(!breakFinished.isRunning && breakFinished.isBreak && breakFinished.totalFocusSeconds == 60 && breakFinished.history.count == reopened.history.count, "Break restoration changed focus totals or history")
+        expect(!breakFinished.isRunning && !breakFinished.isBreak && breakFinished.totalFocusSeconds == 60 && breakFinished.history.count == reopened.history.count, "Break restoration changed focus totals or history, or did not return to focus")
         print("PASS: timer settings, restart, accounting, completion, and break restoration")
         settings.toggleSession()
+
+        // Plan tasks, pause and resume, extending, and a full cycle of rounds with a long break.
+        let cycleSuite = suite + ".cycle"
+        let cycleDefaults = UserDefaults(suiteName: cycleSuite)!
+        defer { cycleDefaults.removePersistentDomain(forName: cycleSuite) }
+        let planner = FocusModel(defaults: cycleDefaults)
+        planner.addTask("Biology chapter 3", estimate: 3)
+        planner.addTask("Calculus set 4", estimate: 2)
+        expect(planner.activeTask?.title == "Biology chapter 3" && planner.subject == "Biology chapter 3", "The first task did not become the current task")
+        planner.roundsBeforeLongBreak = 2
+        let replanned = FocusModel(defaults: cycleDefaults)
+        expect(replanned.tasks.count == 2 && replanned.activeTask?.title == "Biology chapter 3" && replanned.roundsBeforeLongBreak == 2, "Tasks or cycle settings did not restore")
+        replanned.toggleSession()
+        expect(!replanned.canChangeTask, "The task changed during a focus round")
+        replanned.togglePause()
+        expect(replanned.isRunning && replanned.isPaused, "Pausing did not keep the run")
+        let paused = FocusModel(defaults: cycleDefaults)
+        expect(paused.isRunning && paused.isPaused && paused.secondsLeft == replanned.secondsLeft, "A paused timer did not restore")
+        paused.extend(minutes: 5)
+        expect(paused.secondsLeft == replanned.secondsLeft + 300 && paused.plannedMinutes == 30, "Extending a paused timer did not add five minutes")
+        paused.togglePause()
+        expect(paused.isRunning && !paused.isPaused && (1799...1800).contains(paused.secondsLeft), "Resuming lost time")
+
+        let round1 = try finishRun(cycleDefaults)
+        expect(!round1.isRunning && round1.phase == .shortBreak && round1.completedRounds == 1, "A finished round did not move to a short break")
+        expect(round1.activeTask?.completedRounds == 1, "A finished round was not credited to the current task")
+        round1.selectPhase(.focus)
+        round1.toggleSession()
+        let round2 = try finishRun(cycleDefaults)
+        expect(round2.phase == .longBreak && round2.completedRounds == 2 && round2.secondsLeft == 15 * 60, "The last round of a cycle did not start a long break")
+        expect(round2.activeTask?.completedRounds == 2 && round2.roundsToday == 2, "Round totals are wrong")
+        expect(round2.topicTotals().first?.name == "Biology chapter 3" && round2.topicTotals().first?.seconds == 120, "Time by task is wrong")
+        round2.toggleSession()
+        let nextCycle = try finishRun(cycleDefaults)
+        expect(nextCycle.phase == .focus && nextCycle.completedRounds == 0 && !nextCycle.isRunning, "A long break did not start a new cycle")
+        nextCycle.toggleDone(nextCycle.tasks[0])
+        expect(nextCycle.activeTask?.title == "Calculus set 4", "Finishing the current task did not move to the next one")
+        nextCycle.clearFinishedTasks()
+        expect(FocusModel(defaults: cycleDefaults).tasks.map(\.title) == ["Calculus set 4"], "Clearing finished tasks did not persist")
+        print("PASS: plan tasks, pause, extend, rounds, and long breaks")
+
+        // Streaks count days with at least 25 minutes, ending today or yesterday.
+        let streakSuite = suite + ".streak"
+        let streakDefaults = UserDefaults(suiteName: streakSuite)!
+        defer { streakDefaults.removePersistentDomain(forName: streakSuite) }
+        let dayFormat = DateFormatter()
+        dayFormat.calendar = Calendar(identifier: .gregorian)
+        dayFormat.locale = Locale(identifier: "en_US_POSIX")
+        dayFormat.dateFormat = "yyyy-MM-dd"
+        let dayKey = { (offset: Int) in dayFormat.string(from: Calendar.current.date(byAdding: .day, value: -offset, to: Date())!) }
+        streakDefaults.set([dayKey(1): 1500, dayKey(2): 3000, dayKey(3): 1600, dayKey(5): 1500, dayKey(6): 1500,
+                            dayKey(7): 1500, dayKey(8): 1500, dayKey(10): 600], forKey: "focusSecondsByDay")
+        let streaks = FocusModel(defaults: streakDefaults)
+        expect(streaks.currentStreak == 3 && streaks.bestStreak == 4, "Streaks were counted wrong: \(streaks.currentStreak) and \(streaks.bestStreak)")
+        let weeks = streaks.calendarWeeks(20)
+        expect(weeks.count == 20 && weeks.allSatisfy { $0.count == 7 } && weeks.last?.contains { $0.map { Calendar.current.isDateInToday($0.date) } ?? false } == true, "The focus calendar does not end with this week")
+        print("PASS: streaks and focus calendar")
 
         // Notebook storage retains sources, notes, and selection across app launches.
         let library = NotebookModel(defaults: defaults, folder: folder)

@@ -24,7 +24,7 @@ struct NotebookView: View {
             toolbar
             if !model.storageError.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(model.storageError).font(Ink.sans(13)).foregroundStyle(Ink.rust)
+                    Text(model.storageError).font(Ink.sans(13)).foregroundStyle(Ink.alert)
                     HStack {
                         Button("Open library folder") { NSWorkspace.shared.open(model.libraryFolder) }
                         if model.libraryAvailable { Button("Retry saving") { model.retrySave() } }
@@ -48,7 +48,7 @@ struct NotebookView: View {
             HStack(spacing: 10) {
                 if model.isWorking {
                     ProgressView().controlSize(.small)
-                    Button("Cancel") { model.cancel() }.buttonStyle(.plain).foregroundStyle(Ink.blue)
+                    Button("Cancel") { model.cancel() }.buttonStyle(.plain).foregroundStyle(Ink.accentText)
                 }
                 Text(model.status).font(Ink.sans(12)).foregroundStyle(Ink.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -101,7 +101,7 @@ struct NotebookView: View {
             Spacer()
             if focusModel.isRunning {
                 Button { focusModel.activeTab = 0 } label: {
-                    Text("\(focusModel.isBreak ? "Break" : "Focus") · \(focusModel.timeString)").font(Ink.mono(12)).foregroundStyle(Ink.blue)
+                    Text("\(focusModel.isBreak ? "Break" : "Focus") · \(focusModel.timeString)").font(Ink.mono(12)).foregroundStyle(Ink.accentText)
                 }.buttonStyle(.plain).accessibilityLabel("Return to running timer")
             }
         }
@@ -118,7 +118,7 @@ struct NotebookView: View {
                 Button("Import PDF or document…") { model.importDocuments() }
                 Button("Paste text…") { showPaste = true }
                 Button("Add website…") { showWebsite = true }
-            }.menuStyle(.borderlessButton).padding(10).background(Ink.selected, in: RoundedRectangle(cornerRadius: 4))
+            }.menuStyle(.borderlessButton).padding(10).background(Ink.selected, in: Rectangle())
                 .disabled(model.isWorking || !model.libraryAvailable)
             if notebook.sources.isEmpty {
                 Text("Add a PDF, text document, website, or pasted notes. AI answers use excerpts from these sources.")
@@ -195,7 +195,7 @@ struct NotebookView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Link("Download Ollama ↗", destination: URL(string: "https://ollama.com/download/mac")!)
                         Text("Install and open Ollama, then download a model. For example, run this in Terminal:").font(Ink.sans(12)).foregroundStyle(Ink.muted)
-                        Text("ollama pull llama3.2").font(Ink.mono(11)).textSelection(.enabled)
+                        Text("ollama pull llama3.2").font(Ink.code(12)).textSelection(.enabled)
                     }.padding(.top, 8)
                 }.font(Ink.sans(12))
             }
@@ -237,12 +237,12 @@ struct NotebookView: View {
                                 Text(message.text).font(Ink.sans(14)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                 if message.role == "assistant" {
                                     if message.citations.isEmpty {
-                                        Text("No source citations returned. Check this answer against your sources.").font(Ink.sans(11)).foregroundStyle(Ink.rust)
+                                        Text("No source citations returned. Check this answer against your sources.").font(Ink.sans(11)).foregroundStyle(Ink.alert)
                                     } else {
                                         citationButtons(message.citations)
                                     }
                                 }
-                            }.padding(14).background(message.role == "user" ? Ink.rail : Ink.field, in: RoundedRectangle(cornerRadius: 5))
+                            }.padding(14).background(message.role == "user" ? Ink.rail : Ink.field, in: Rectangle())
                         }
                         Color.clear.frame(height: 1).id("end")
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -294,7 +294,7 @@ struct NotebookView: View {
                 HStack {
                     Button { artifactPreview = artifact } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(artifact.tool.title).font(Ink.sans(14, .medium)).foregroundStyle(Ink.blue)
+                            Text(artifact.tool.title).font(Ink.sans(14, .medium)).foregroundStyle(Ink.accentText)
                             Text(artifact.createdAt.formatted(date: .abbreviated, time: .shortened)).font(Ink.sans(11)).foregroundStyle(Ink.muted)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(.plain)
@@ -312,7 +312,7 @@ struct NotebookView: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(citations) { citation in
                 Button { citationPreview = citation } label: {
-                    Text("[\(citation.label)] \(citation.sourceTitle)\(citation.page.map { " · p. \($0)" } ?? "")").font(Ink.sans(12)).foregroundStyle(Ink.blue).lineLimit(2)
+                    Text("[\(citation.label)] \(citation.sourceTitle)\(citation.page.map { " · p. \($0)" } ?? "")").font(Ink.sans(12)).foregroundStyle(Ink.accentText).lineLimit(2)
                 }.buttonStyle(.plain)
             }
         }
@@ -374,7 +374,7 @@ struct NotebookWebsiteEditor: View {
             TextField("https://example.com/article", text: $address).textFieldStyle(.roundedBorder).onSubmit(add)
             Text("StudyGuard saves the page's readable text. Pages that need a login or JavaScript may need you to paste the text instead.")
                 .font(Ink.sans(13)).foregroundStyle(Ink.muted)
-            if !error.isEmpty { Text(error).font(Ink.sans(12)).foregroundStyle(Ink.rust) }
+            if !error.isEmpty { Text(error).font(Ink.sans(12)).foregroundStyle(Ink.alert) }
             HStack { Spacer(); Button("Add website", action: add).buttonStyle(InkButtonStyle()).disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         }.padding(28).frame(width: 500).font(Ink.sans()).foregroundStyle(Ink.text).background(Ink.paper)
     }
@@ -455,13 +455,13 @@ struct NotebookArtifactView: View {
                                     Image(systemName: selectedOption == option ? "largecircle.fill.circle" : "circle")
                                     Text(item.options[option]).frame(maxWidth: .infinity, alignment: .leading)
                                     if checked && option == item.answerIndex { Image(systemName: "checkmark").accessibilityLabel("Correct answer") }
-                                }.padding(12).foregroundStyle(checked && option == item.answerIndex ? Ink.blue : Ink.text)
-                                    .background(selectedOption == option ? Ink.selected : Ink.rail, in: RoundedRectangle(cornerRadius: 4))
+                                }.padding(12).foregroundStyle(checked && option == item.answerIndex ? Ink.accentText : Ink.text)
+                                    .background(selectedOption == option ? Ink.selected : Ink.rail, in: Rectangle())
                             }.buttonStyle(.plain).disabled(checked)
                         }
                         Button("Check answer") { checked = true }.buttonStyle(InkButtonStyle()).disabled(selectedOption == nil || checked)
                         if checked {
-                            Text(selectedOption == item.answerIndex ? "Correct." : "Correct answer: \(item.options[item.answerIndex])").font(Ink.sans(15, .medium)).foregroundStyle(Ink.blue)
+                            Text(selectedOption == item.answerIndex ? "Correct." : "Correct answer: \(item.options[item.answerIndex])").font(Ink.sans(15, .medium)).foregroundStyle(Ink.accentText)
                             Text(item.explanation).font(Ink.sans(14))
                             citations(item.citations)
                         }
@@ -485,10 +485,10 @@ struct NotebookArtifactView: View {
     private func move(_ amount: Int) { index += amount; reveal = false; checked = false; selectedOption = nil }
     private func citations(_ labels: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if labels.isEmpty { Text("No source citations returned. Check this material against your sources.").font(Ink.sans(12)).foregroundStyle(Ink.rust) }
+            if labels.isEmpty { Text("No source citations returned. Check this material against your sources.").font(Ink.sans(12)).foregroundStyle(Ink.alert) }
             ForEach(artifact.citations.filter { labels.contains($0.label) }) { value in
                 Button("[\(value.label)] \(value.sourceTitle)\(value.page.map { " · p. \($0)" } ?? "")") { citation = value }
-                    .buttonStyle(.plain).font(Ink.sans(13)).foregroundStyle(Ink.blue)
+                    .buttonStyle(.plain).font(Ink.sans(13)).foregroundStyle(Ink.accentText)
             }
         }
     }
