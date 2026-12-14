@@ -1,3 +1,18 @@
+# StudyGuard 1.7.0 — Rounds, plan and a new look
+
+- Redesigns every screen in a new scoreboard style: white and true black, one signal yellow, and Barlow and Barlow Condensed type. A huge countdown, a boxed progress bar and a black sidebar keep the time readable across the room. Dark mode is included.
+- Pomodoro rounds: focus, short break and long break. A long break comes after every 4 rounds by default (2 to 8 in Settings). Round blocks under the timer show where you are in the cycle.
+- Pause and resume a running focus round or break. App and tab controls stop while paused. Add 5 minutes with one click.
+- Optional: start breaks and the next focus round automatically.
+- Plan: a task list beside the timer with an estimated number of rounds. Pick a task and each finished focus round counts toward it. Mark tasks done or clear finished ones.
+- Ambient sound while you focus: rain, brown noise or white noise, generated on your Mac, with a volume control and an option to keep playing during breaks.
+- Menu bar timer: see the countdown in the menu bar, pause, add time, end, or switch to the next task without opening the window. Turn it off in Settings.
+- History now shows your current and best streak (a day counts at 25 minutes), a 20-week focus calendar, time by task over the last 30 days, this week's total and rounds.
+- Chime on finished rounds can be turned off. The topic typed in earlier versions becomes your first task.
+- Keeps blocked apps and sites, Study Browser, Study Notebook, saved timers and history.
+
+Requires macOS 13 or newer on Apple silicon or Intel. Download the DMG, quit StudyGuard, and replace it in Applications.
+
 # StudyGuard 1.6.0 — Groq API settings
 
 - Adds an AI provider selector in Study Notebook → AI Settings.

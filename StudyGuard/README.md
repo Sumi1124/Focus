@@ -2,23 +2,31 @@
 
 StudyGuard is a macOS study timer with app and tab controls and a separate study browser.
 
-Version 1.2.0 implements the paper-and-ink Penpot design: a large timer, simple navigation, History rows and charts, separate Distractions and Settings sheets, and a custom bookmarked-page app icon. Libre Baskerville and IBM Plex fonts are bundled under their SIL Open Font Licenses in `Assets/Fonts`.
+Version 1.2.0 introduced the large timer, simple navigation, History rows and charts, separate Distractions and Settings sheets, and the bookmarked-page app icon.
 
 Version 1.3.0 adds in-app updates using Sparkle. Install this version once, then use Settings → Check for updates and follow the Install and Relaunch window for future versions. Automatic checks are optional. Updates are signed and verified before extraction; history and settings remain local.
 
 Version 1.4.0 adds dark mode. Choose System, Light, or Dark in Settings; your preference is saved. The charcoal palette covers every app screen and sheet. System follows your Mac’s appearance.
 
+Version 1.7 redesigns the app in a scoreboard style (white and true black with a signal yellow, Barlow and Barlow Condensed type, bundled under the SIL Open Font License in `Assets/Fonts`) and adds features for studying in rounds:
+
+- **Rounds.** Focus, short break and long break, with a long break after every 4 rounds by default. Pause and resume, add 5 minutes, and optionally start breaks and the next round automatically.
+- **Plan.** A task list beside the timer. Give each task an estimate in rounds, pick one, and finished focus rounds count toward it.
+- **Ambient sound.** Rain, brown noise or white noise, generated on your Mac while a focus round runs. Nothing is downloaded.
+- **Menu bar timer.** The countdown in the menu bar, with pause, +5 min, end and your next tasks. Turn it off in Settings.
+- **History.** Current and best streak (a day counts at 25 minutes), a 20-week focus calendar, time by task over 30 days, and this week's total.
+
 Version 1.5 adds Study Notebook to the sidebar, with SourceDesk-inspired source collection, saved notes, source-based AI chat, summaries, key points, quizzes, and flashcards. Focus and break timers also survive quitting and reopening the app. Version 1.5.1 verifies that the chosen Ollama model runs locally before sending source excerpts.
 
 ## What it does
 
-- Focus sessions for 25, 50, or 90 minutes.
+- Focus rounds of 25, 50, or 90 minutes (any length from 5 to 180 in Settings), with short and long breaks.
 - During a session, selected Safari, Chrome, Edge, and Brave apps stay open; only tabs matching your blocked-site list are closed. Other selected apps receive a graceful quit request.
 - A built-in browser blocks domains on your list. YouTube and Instagram are included by default.
 - A personal focus dashboard tracks focus time today, all-time focus time, and sessions started. The history stays on your Mac.
 - The selected timer and active session are saved locally. If you quit and reopen StudyGuard, the timer resumes from its saved end time; app and tab controls only run while StudyGuard is open.
-- Name each focus session, edit the daily goal beside the timer, and review a seven-day chart and your last eight sessions in History.
-- Take a 5, 10, or 15 minute break with app and browser controls paused. Study Browser continues to use its site list.
+- Plan tasks beside the timer, edit the daily goal, and review streaks, a focus calendar, time by task, a seven-day chart, and your last eight sessions in History.
+- Take short or long breaks with app and browser controls paused, and pause a round at any time. Study Browser continues to use its site list.
 - Settings and the StudyGuard menu include Check for Updates. New versions can be downloaded, installed, and relaunched inside the app. Finish an active focus session before updating.
 - Your app list and blocked domains are stored locally in your Mac user account.
 - Study Notebook imports PDF, TXT, Markdown, RTF, website text, and pasted text. Citation buttons open the exact saved excerpt, with PDF page numbers where available.
@@ -53,8 +61,8 @@ Focus history, session topics, and goals stay on your Mac. The updater contacts 
 
 ## GitHub release
 
-Download the DMG and standalone source archive from [StudyGuard v1.6.0](https://github.com/Sumi1124/Focus/releases/tag/studyguard-v1.6.0).
+Download the DMG and standalone source archive from the [latest StudyGuard release](https://github.com/Sumi1124/Focus/releases?q=studyguard). Version 1.7.0 is published when this version reaches the main branch.
 
-The GitHub Actions StudyGuard workflow checks notebook and timer behavior, compiles both Mac architectures, and publishes the DMG, source archive, and checksums. In installed copies of 1.4.0 and 1.5.1, **Check for Updates** announces 1.6.0 and **Learn More…** starts the installer download in the default browser without visiting the GitHub release page. Install this release manually by downloading the DMG and replacing the app in Applications. Automatic installation through Sparkle requires the private key on the signing Mac; previous signed feed entries and the public key are retained.
+The GitHub Actions StudyGuard workflow checks notebook and timer behavior, compiles both Mac architectures, and publishes the DMG, source archive, and checksums. In installed copies of 1.4.0 and 1.5.1, **Check for Updates** announces the newest version and **Learn More…** starts the installer download in the default browser without visiting the GitHub release page. Install this release manually by downloading the DMG and replacing the app in Applications. Automatic installation through Sparkle requires the private key on the signing Mac; previous signed feed entries and the public key are retained.
 
 Recent session history starts with version 1.1.0; previously recorded total focus time remains available. Active timers are saved on each tick, quit, and Mac sleep. A timer keeps its original end time while the app is closed; on reopening, a finished focus session is added to history once. App and tab controls run only while StudyGuard is open.
